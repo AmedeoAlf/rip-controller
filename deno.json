@@ -1,0 +1,10 @@
+{
+  "tasks": {
+    "dev": "deno run --watch --allow-net main.ts",
+    "server": "sudo btmon 2>&1 | deno run --allow-net --unstable-net main.ts"
+  },
+  "imports": {
+    "@mary/crc32": "jsr:@mary/crc32@^0.1.2",
+    "@std/assert": "jsr:@std/assert@1"
+  }
+}
