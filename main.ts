@@ -1,6 +1,74 @@
 import process from "node:process";
 import { crc32 } from "@mary/crc32";
 
+const deviceMAC = "9C:54:00:76:88:B6";
+
+abstract class PacketSplitter {
+  public lastPacketTime = Date.now();
+  constructor(readonly aclHandle: number, readonly packetStart: string) {
+  }
+  abstract shouldSwitch(chunk: string): PacketSplitter | undefined;
+  split(chunk: string, onPacket: (p: Packet) => void) {
+    const [_, ...pkts] = chunk.split(packetSplitter.packetStart);
+    pkts.pop();
+    for (const p of pkts) {
+      onPacket(parsePacket(p));
+      this.lastPacketTime = Date.now();
+    }
+  }
+}
+
+function parseNewHandle(chunk: string): number | undefined {
+  const match: RegExpMatchArray | null = chunk.match(
+    /> BR-ACL: Handle (\d*) (\[.*) flags/,
+  );
+  if (match == null) return;
+  const likelyTrimmedMAC = match[2];
+  const macStr = `[${deviceMAC}]`;
+
+  const ellipsis = likelyTrimmedMAC.indexOf("..");
+
+  // MAC did not get trimmed
+  if (ellipsis == -1) {
+    if (likelyTrimmedMAC == macStr) return +match[1];
+  } else {
+    if (macStr.slice(0, ellipsis) + ".." == likelyTrimmedMAC) {
+      return +match[1];
+    }
+  }
+}
+
+class AclPacketSplitter extends PacketSplitter {
+  override shouldSwitch(chunk: string): PacketSplitter | undefined {
+    const handle = parseNewHandle(chunk);
+    if (handle) return new BrAclPacketSplitter(handle);
+  }
+  constructor(aclHandle: number) {
+    super(aclHandle, `> ACL: Handle ${aclHandle}`);
+    console.log("looking for > ACL packets", aclHandle);
+  }
+}
+
+class BrAclPacketSplitter extends PacketSplitter {
+  override shouldSwitch(chunk: string): PacketSplitter | undefined {
+    if (Date.now() - this.lastPacketTime > 1000) {
+      const handle = parseNewHandle(chunk);
+      if (handle) return new BrAclPacketSplitter(handle);
+    }
+  }
+
+  constructor(aclHandle: number) {
+    super(aclHandle, `> BR-ACL: Handle ${aclHandle}`);
+    console.log("looking for > BR-ACL packets", aclHandle);
+  }
+}
+
+let packetSplitter = new AclPacketSplitter(256);
+if (Deno.args.length >= 1) {
+  const arg0 = parseInt(Deno.args[0]);
+  if (!isNaN(arg0)) packetSplitter = new AclPacketSplitter(arg0);
+}
+
 type Packet = number[];
 
 const conn = Deno.listenDatagram({ transport: "udp" });
@@ -156,14 +224,11 @@ function parsePacket(packet: string): Packet {
 
 async function readBtmonStdin() {
   process.stdin.setEncoding("utf8");
-  const START = "> ACL: ";
   for await (const chunk of process.stdin) {
+    const switchTo = packetSplitter.shouldSwitch(chunk);
+    if (switchTo) packetSplitter = switchTo;
+    packetSplitter.split(chunk, onPacket);
     // console.log("got chunk", chunk)
-    const [_, ...pkts] = chunk.split(START);
-    pkts.pop();
-    for (const p of pkts) {
-      onPacket(parsePacket(p));
-    }
     // const end = chunk.indexOf(START)
     // if (end != -1)  {
     //   onPacket(parsePacket(pkt + chunk.substr(0, end)))
