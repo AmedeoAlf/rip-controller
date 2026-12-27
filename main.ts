@@ -8,11 +8,12 @@ abstract class PacketSplitter {
   constructor(readonly aclHandle: number, readonly packetStart: string) {
   }
   abstract shouldSwitch(chunk: string): PacketSplitter | undefined;
-  split(chunk: string, onPacket: (p: Packet) => void) {
+  split(chunk: string, onPacket: (p: Packet) => boolean) {
     const [_, ...pkts] = chunk.split(packetSplitter.packetStart);
     pkts.pop();
     for (const p of pkts) {
-      onPacket(parsePacket(p));
+      const shouldBreak = onPacket(parsePacket(p));
+      if (shouldBreak) break;
       this.lastPacketTime = Date.now();
     }
   }
@@ -78,10 +79,22 @@ const addr: Deno.NetAddr = {
   transport: "udp",
 };
 let incr = 0;
-function onPacket(p: Packet) {
+console.log("hit A + B + Minus to change acl handle (controller)"); // defined in onPacket()
+function onPacket(p: Packet): boolean {
   const state = ControllerState.parse(p);
-  const asProto = state.toDumbControllerProtocol(incr++);
-  conn.send(new Uint8Array(asProto), addr);
+  if (
+    state.buttons.SOUTH && state.buttons.EAST && state.buttons["-"]
+  ) {
+    // try another whatever handle
+    packetSplitter = new AclPacketSplitter(
+      packetSplitter.aclHandle == 256 ? 512 : 256,
+    );
+    return true
+  } else {
+    const asProto = state.toDumbControllerProtocol(incr++);
+    conn.send(new Uint8Array(asProto), addr);
+  }
+  return false
 }
 
 readBtmonStdin();
